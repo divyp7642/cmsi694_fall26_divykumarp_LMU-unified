@@ -7,6 +7,7 @@ const navigation = [
   { id: 'explore', icon: '▦', label: 'Explore Events' },
   { id: 'rsvps', icon: '✓', label: 'My RSVPs' },
   { id: 'saved-events', icon: '☆', label: 'Saved Events' },
+  { id: 'recommended-events', icon: '✦', label: 'Recommended Events' },
   { id: 'profile', icon: '◎', label: 'Profile' },
 ]
 const emptyEventForm = {
@@ -94,13 +95,13 @@ function App() {
   const [isSidebarOpen, setIsSidebarOpen] = useState(false)
   const currentNavigation = isOrganizer
     ? [
-        ...navigation.filter((item) => item.id !== 'rsvps' && item.id !== 'saved-events' && item.id !== 'profile'),
+        ...navigation.filter((item) => item.id !== 'rsvps' && item.id !== 'saved-events' && item.id !== 'recommended-events' && item.id !== 'profile'),
         { id: 'reserve-room', icon: '▣', label: 'Reserve Room' },
         ...navigation.filter((item) => item.id === 'profile'),
       ]
     : isStudent
       ? navigation
-      : navigation.filter((item) => item.id !== 'rsvps' && item.id !== 'saved-events')
+      : navigation.filter((item) => item.id !== 'rsvps' && item.id !== 'saved-events' && item.id !== 'recommended-events')
   // Events
   const [events, setEvents] = useState([])
   const [eventsError, setEventsError] = useState('')
@@ -119,6 +120,17 @@ function App() {
   const [savedListLoading, setSavedListLoading] = useState(true)
   const [savedListError, setSavedListError] = useState('')
   const [savedListVersion, setSavedListVersion] = useState(0)
+  // SCRUM-30 - Student interests and personalized recommendations.
+  const [interestCategories, setInterestCategories] = useState([])
+  const [studentInterests, setStudentInterests] = useState([])
+  const [draftInterests, setDraftInterests] = useState([])
+  const [recommendedEvents, setRecommendedEvents] = useState([])
+  const [recommendationLoading, setRecommendationLoading] = useState(true)
+  const [recommendationError, setRecommendationError] = useState('')
+  const [interestFeedback, setInterestFeedback] = useState(null)
+  const [interestSaving, setInterestSaving] = useState(false)
+  const [recommendationVersion, setRecommendationVersion] = useState(0)
+  const interestRequestRef = useRef(null)
   // Search and filters
   const [searchTerm, setSearchTerm] = useState('')
   const [selectedCategory, setSelectedCategory] = useState('All')
@@ -176,6 +188,16 @@ function App() {
     setRegisteredEvents([])
     setRegisteredEventsError('')
     setRegistrationVersion(0)
+    interestRequestRef.current = null
+    setInterestCategories([])
+    setStudentInterests([])
+    setDraftInterests([])
+    setRecommendedEvents([])
+    setRecommendationLoading(true)
+    setRecommendationError('')
+    setInterestFeedback(null)
+    setInterestSaving(false)
+    setRecommendationVersion(0)
     savedRequestRef.current = null
     setSavedEventIds([])
     setSavedEvents([])
@@ -616,6 +638,81 @@ function App() {
       </>
     )
   }
+  // SCRUM-30 - Load recommendations for the authenticated student.
+  useEffect(() => {
+    if (!isAuthenticated || !isStudent || !['dashboard', 'recommended-events'].includes(activePage)) return
+    let cancelled = false
+    const token = sessionStorage.getItem('lmuToken')
+    const isCurrent = () => !cancelled && sessionStorage.getItem('lmuToken') === token
+    async function loadRecommendations() {
+      setRecommendationLoading(true)
+      setRecommendationError('')
+      try {
+        const responses = await Promise.all(['interests/categories', 'interests', 'recommended-events'].map((path) =>
+          fetch(`${API_URL}/api/student/${path}`, { headers: { Authorization: `Bearer ${token}` } })
+        ))
+        if (!isCurrent()) return
+        if (responses.some((response) => response.status === 401)) {
+          handleSessionExpired()
+          return
+        }
+        if (responses.some((response) => !response.ok)) throw new Error('Unable to load your recommendations.')
+        const [categories, interests, recommendations] = await Promise.all(responses.map((response) => response.json()))
+        if (![categories, interests, recommendations].every(Array.isArray)) throw new Error('Invalid recommendation response.')
+        if (!isCurrent()) return
+        setInterestCategories(categories)
+        setStudentInterests(interests)
+        setDraftInterests(interests)
+        setRecommendedEvents(recommendations)
+      } catch (error) {
+        if (isCurrent()) setRecommendationError(error.message || 'Unable to load recommendations.')
+      } finally {
+        if (isCurrent()) setRecommendationLoading(false)
+      }
+    }
+    if (!interestSaving) loadRecommendations()
+    return () => { cancelled = true }
+  }, [isAuthenticated, isStudent, activePage, recommendationVersion, interestSaving])
+
+  async function handleSaveInterests(interests) {
+    if (!isStudent || interestRequestRef.current || recommendationLoading || recommendationError) return
+    const token = sessionStorage.getItem('lmuToken')
+    if (!token) return
+    const request = {}
+    interestRequestRef.current = request
+    const isCurrent = () => interestRequestRef.current === request && sessionStorage.getItem('lmuToken') === token
+    setInterestSaving(true)
+    setInterestFeedback(null)
+    try {
+      const response = await fetch(`${API_URL}/api/student/interests`, {
+        method: 'PUT',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ interests }),
+      })
+      if (!isCurrent()) return
+      if (response.status === 401) {
+        handleSessionExpired()
+        return
+      }
+      const data = await response.json()
+      if (!isCurrent()) return
+      if (!response.ok) throw new Error(data.message || 'Unable to save interests.')
+      if (!Array.isArray(data)) throw new Error('Invalid interests response.')
+      setStudentInterests(data)
+      setDraftInterests(data)
+      setRecommendedEvents([])
+      setRecommendationLoading(true)
+      setInterestFeedback({ error: false, message: data.length ? 'Interests saved successfully.' : 'Interests cleared successfully.' })
+    } catch (error) {
+      if (isCurrent()) setInterestFeedback({ error: true, message: error.message || 'Unable to save interests.' })
+    } finally {
+      if (isCurrent()) {
+        interestRequestRef.current = null
+        setInterestSaving(false)
+      }
+    }
+  }
+
   // Public upcoming events
   useEffect(() => {
     if (!isAuthenticated) return
@@ -1096,6 +1193,70 @@ function App() {
         ) : (
           <div className="portal-event-grid">
             {displayedEvents.map((event) => renderEventCard(event))}
+          </div>
+        )}
+      </section>
+    )
+  }
+  // SCRUM-30 - Recommended events and interest selection.
+  function renderRecommendationSection(compact = false) {
+    const busy = recommendationLoading || interestSaving
+    return (
+      <section className="portal-section">
+        <div className="portal-section-heading">
+          <div>
+            <h2>Recommended Events</h2>
+            <p>Discover upcoming campus events based on your interests.</p>
+          </div>
+          {compact && <button type="button" className="portal-text-btn" onClick={() => navigate('recommended-events')}>Manage interests →</button>}
+        </div>
+        {!compact && !recommendationError && (
+          <div className="portal-panel" style={{ marginBottom: '20px' }}>
+            <h3>Your Interests</h3>
+            <p className="portal-muted">Choose the categories you enjoy, then save your interests.</p>
+            <fieldset disabled={busy} style={{ border: 0, padding: 0, margin: '16px 0' }}>
+              <legend>Select event categories</legend>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '16px', marginTop: '12px' }}>
+                {interestCategories.map((category) => (
+                  <label key={category} style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <input type="checkbox" style={{ width: 'auto' }} checked={draftInterests.includes(category)} onChange={(event) => {
+                      setInterestFeedback(null)
+                      setDraftInterests((previous) => event.target.checked ? [...previous, category] : previous.filter((value) => value !== category))
+                    }} />
+                    {category}
+                  </label>
+                ))}
+              </div>
+            </fieldset>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '12px' }}>
+              <button type="button" className="portal-btn" disabled={busy} onClick={() => handleSaveInterests(draftInterests)}>{interestSaving ? 'Saving...' : 'Save Interests'}</button>
+              <button type="button" className="portal-btn portal-btn-outline" disabled={busy || (!studentInterests.length && !draftInterests.length)} onClick={() => handleSaveInterests([])}>Clear Interests</button>
+            </div>
+            {interestFeedback && <p className={`portal-alert ${interestFeedback.error ? 'portal-error' : 'portal-success'}`} role={interestFeedback.error ? 'alert' : 'status'}>{interestFeedback.message}</p>}
+          </div>
+        )}
+        {message && isError && !compact && <p className="portal-alert portal-error" role="alert">{message}</p>}
+        {recommendationError ? (
+          <>
+            <p className="portal-alert portal-error" role="alert">{recommendationError}</p>
+            <button type="button" className="portal-btn portal-btn-outline" onClick={() => setRecommendationVersion((value) => value + 1)}>Retry</button>
+          </>
+        ) : busy ? (
+          <p className="portal-muted" role="status">Loading your recommendations...</p>
+        ) : studentInterests.length === 0 ? (
+          <div className="portal-empty">
+            <h3>Choose your interests</h3>
+            <p>Select your favorite event categories to receive personalized recommendations.</p>
+            {compact && <button type="button" className="portal-btn" onClick={() => navigate('recommended-events')}>Choose Interests</button>}
+          </div>
+        ) : recommendedEvents.length === 0 ? (
+          <div className="portal-empty">
+            <h3>No matching upcoming events</h3>
+            <p>Try updating your interests or check back for new campus events.</p>
+          </div>
+        ) : (
+          <div className="portal-event-grid">
+            {(compact ? recommendedEvents.slice(0, 3) : recommendedEvents).map((event) => renderEventCard(event))}
           </div>
         )}
       </section>
@@ -1872,6 +2033,8 @@ function App() {
                   ? 'My RSVPs'
                   : activePage === 'saved-events'
                     ? 'Saved Events'
+                    : activePage === 'recommended-events'
+                      ? 'Recommended Events'
                     : activePage === 'dashboard'
                     ? 'Dashboard'
                     : 'Events'}
@@ -2315,6 +2478,7 @@ function App() {
                   </div>
                 </div>
               </div>
+              {isStudent && renderRecommendationSection(true)}
               {renderRegisteredSection(true)}
               {renderExploreSection(true)}
             </>
@@ -2331,6 +2495,15 @@ function App() {
                 </p>
               </div>
               {renderExploreSection()}
+            </>
+          ) : isStudent && activePage === 'recommended-events' ? (
+            <>
+              <div className="portal-page-heading">
+                <p className="portal-eyebrow">PERSONALIZED FOR YOU</p>
+                <h1>Recommended Events</h1>
+                <p>Find campus events that match your interests.</p>
+              </div>
+              {renderRecommendationSection()}
             </>
           ) : isStudent && activePage === 'saved-events' ? (
             <>
