@@ -35,6 +35,30 @@ public class SavedEventController {
         this.savedEventService = savedEventService;
     }
 
+    // SCRUM-29 - Retrieve full saved event details.
+    @GetMapping
+    public ResponseEntity<?> getSavedEvents(
+            @RequestHeader(
+                    value = "Authorization",
+                    required = false
+            ) String authorization
+    ) {
+        try {
+            String email = requireStudent(authorization);
+
+            return ResponseEntity.ok(
+                    savedEventService.getSavedEvents(email)
+            );
+
+        } catch (ResponseStatusException exception) {
+            return ResponseEntity
+                    .status(exception.getStatusCode())
+                    .body(Map.of(
+                            "message", exception.getReason()
+                    ));
+        }
+    }
+
     // SCRUM-28 - Save an event.
     @PostMapping("/{eventId}")
     public ResponseEntity<?> saveEvent(

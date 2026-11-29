@@ -6,6 +6,7 @@ const navigation = [
   { id: 'dashboard', icon: '◫', label: 'Dashboard' },
   { id: 'explore', icon: '▦', label: 'Explore Events' },
   { id: 'rsvps', icon: '✓', label: 'My RSVPs' },
+  { id: 'saved-events', icon: '☆', label: 'Saved Events' },
   { id: 'profile', icon: '◎', label: 'Profile' },
 ]
 const emptyEventForm = {
@@ -93,13 +94,13 @@ function App() {
   const [isSidebarOpen, setIsSidebarOpen] = useState(false)
   const currentNavigation = isOrganizer
     ? [
-        ...navigation.filter((item) => item.id !== 'rsvps' && item.id !== 'profile'),
+        ...navigation.filter((item) => item.id !== 'rsvps' && item.id !== 'saved-events' && item.id !== 'profile'),
         { id: 'reserve-room', icon: '▣', label: 'Reserve Room' },
         ...navigation.filter((item) => item.id === 'profile'),
       ]
     : isStudent
       ? navigation
-      : navigation.filter((item) => item.id !== 'rsvps')
+      : navigation.filter((item) => item.id !== 'rsvps' && item.id !== 'saved-events')
   // Events
   const [events, setEvents] = useState([])
   const [eventsError, setEventsError] = useState('')
@@ -113,6 +114,11 @@ function App() {
   const [savedEventBusyId, setSavedEventBusyId] = useState(null)
   const [savedEventFeedback, setSavedEventFeedback] = useState(null)
   const savedRequestRef = useRef(null)
+  // SCRUM-29 - Full saved event details.
+  const [savedEvents, setSavedEvents] = useState([])
+  const [savedListLoading, setSavedListLoading] = useState(true)
+  const [savedListError, setSavedListError] = useState('')
+  const [savedListVersion, setSavedListVersion] = useState(0)
   // Search and filters
   const [searchTerm, setSearchTerm] = useState('')
   const [selectedCategory, setSelectedCategory] = useState('All')
@@ -172,6 +178,10 @@ function App() {
     setRegistrationVersion(0)
     savedRequestRef.current = null
     setSavedEventIds([])
+    setSavedEvents([])
+    setSavedListLoading(true)
+    setSavedListError('')
+    setSavedListVersion(0)
     setSavedEventsReady(false)
     setSavedEventsLoadError('')
     setSavedEventsVersion(0)
@@ -499,6 +509,38 @@ function App() {
     return () => { cancelled = true }
   }, [isAuthenticated, userRole, savedEventsVersion])
 
+  // SCRUM-29 - Load full saved event details for the current student.
+  useEffect(() => {
+    if (!isAuthenticated || !isStudent || activePage !== 'saved-events') return
+    let cancelled = false
+    const token = sessionStorage.getItem('lmuToken')
+    const isCurrent = () => !cancelled && sessionStorage.getItem('lmuToken') === token
+    async function loadSavedList() {
+      setSavedListLoading(true)
+      setSavedListError('')
+      try {
+        const response = await fetch(`${API_URL}/api/student/saved-events`, {
+          headers: { Authorization: `Bearer ${token}` },
+        })
+        if (!isCurrent()) return
+        if (response.status === 401) {
+          handleSessionExpired()
+          return
+        }
+        if (!response.ok) throw new Error('Unable to load your saved events.')
+        const data = await response.json()
+        if (!Array.isArray(data)) throw new Error('Invalid saved events response.')
+        if (isCurrent()) setSavedEvents(data)
+      } catch (error) {
+        if (isCurrent()) setSavedListError(error.message || 'Unable to load your saved events.')
+      } finally {
+        if (isCurrent()) setSavedListLoading(false)
+      }
+    }
+    loadSavedList()
+    return () => { cancelled = true }
+  }, [isAuthenticated, isStudent, activePage, savedListVersion])
+
   // SCRUM-28 - Save or remove an event for the current student.
   async function handleToggleSavedEvent(eventId) {
     if (!isStudent || !savedEventsReady || savedRequestRef.current) return
@@ -527,6 +569,8 @@ function App() {
       setSavedEventIds((previous) => data.saved
         ? [...new Set([...previous, id])]
         : previous.filter((value) => value !== id))
+      if (!data.saved) setSavedEvents((previous) => previous.filter((event) => String(event.id) !== id))
+      setSavedListVersion((value) => value + 1)
       setSavedEventFeedback({ id, message: data.message || 'Saved events updated.', error: false })
     } catch (error) {
       if (isCurrent()) setSavedEventFeedback({ id, message: error.message || 'Unable to update saved event.', error: true })
@@ -694,6 +738,12 @@ function App() {
   }
   // Navigation
   function navigate(page) {
+    if (page === 'saved-events') {
+      setSavedListLoading(true)
+      setSavedListVersion((value) => value + 1)
+      setSavedEventsVersion((value) => value + 1)
+      setSavedEventFeedback(null)
+    }
     setActivePage(page)
     setSelectedEvent(null)
     setMessage('')
@@ -1009,6 +1059,46 @@ function App() {
         </button>
         {renderSavedEventControl(event)}
       </article>
+    )
+  }
+  // SCRUM-29 - Dedicated saved events section.
+  function renderSavedEventsSection() {
+    const displayedEvents = savedEvents.filter((event) => savedEventIds.includes(String(event.id)))
+    return (
+      <section className="portal-section">
+        <div className="portal-section-heading">
+          <div>
+            <h2>Your Saved Events</h2>
+            <p>Revisit campus events that interest you.</p>
+          </div>
+        </div>
+        {message && isError && <p className="portal-alert portal-error" role="alert">{message}</p>}
+        {savedEventFeedback && !savedEventFeedback.error && (
+          <p className="portal-alert portal-success" role="status">{savedEventFeedback.message}</p>
+        )}
+        {savedListError || savedEventsLoadError ? (
+          <>
+            <p className="portal-alert portal-error" role="alert">{savedListError || savedEventsLoadError}</p>
+            <button type="button" className="portal-btn portal-btn-outline" onClick={() => {
+              setSavedListVersion((value) => value + 1)
+              setSavedEventsVersion((value) => value + 1)
+            }}>Retry</button>
+          </>
+        ) : savedListLoading || !savedEventsReady ? (
+          <p className="portal-muted" role="status">Loading your saved events...</p>
+        ) : displayedEvents.length === 0 ? (
+          <div className="portal-empty">
+            <span className="portal-empty-icon">☆</span>
+            <h3>No saved events yet</h3>
+            <p>Explore campus events and save your favorites to see them here.</p>
+            <button type="button" className="portal-btn" onClick={() => navigate('explore')}>Explore Events</button>
+          </div>
+        ) : (
+          <div className="portal-event-grid">
+            {displayedEvents.map((event) => renderEventCard(event))}
+          </div>
+        )}
+      </section>
     )
   }
   // Registered events section
@@ -1780,7 +1870,9 @@ function App() {
                 ← Back to{' '}
                 {activePage === 'rsvps'
                   ? 'My RSVPs'
-                  : activePage === 'dashboard'
+                  : activePage === 'saved-events'
+                    ? 'Saved Events'
+                    : activePage === 'dashboard'
                     ? 'Dashboard'
                     : 'Events'}
               </button>
@@ -2239,6 +2331,15 @@ function App() {
                 </p>
               </div>
               {renderExploreSection()}
+            </>
+          ) : isStudent && activePage === 'saved-events' ? (
+            <>
+              <div className="portal-page-heading">
+                <p className="portal-eyebrow">YOUR FAVORITES</p>
+                <h1>Saved Events</h1>
+                <p>All your saved campus events in one place.</p>
+              </div>
+              {renderSavedEventsSection()}
             </>
           ) : isStudent && activePage === 'rsvps' ? (
             <>

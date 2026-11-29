@@ -4,7 +4,9 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 @Service
 public class SavedEventService {
@@ -62,6 +64,26 @@ public class SavedEventService {
         return repository.getSavedEventIds(
                 studentEmail
         );
+    }
+
+    // SCRUM-29 - Retrieve full details of a student's saved events.
+    public List<Event> getSavedEvents(
+            String studentEmail
+    ) {
+        Set<Long> savedEventIds = new HashSet<>(
+                repository.getSavedEventIds(studentEmail)
+        );
+
+        if (savedEventIds.isEmpty()) {
+            return List.of();
+        }
+
+        return eventController.getAllEvents()
+                .stream()
+                .filter(event ->
+                        savedEventIds.contains(event.id())
+                )
+                .toList();
     }
 
     // Validate that an event exists and is publicly available.
